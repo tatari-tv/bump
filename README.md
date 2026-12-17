@@ -17,8 +17,8 @@ GitHub release, with a `.sha256` file beside each tarball.
 
 ## Claude Code plugin
 
-`plugin/` is a Claude Code plugin, published through the `tatari-skills` marketplace as a
-`git-subdir` entry pinned to a release tag. Its one skill, `bump:cli`, teaches an agent the
+`plugin/` is a Claude Code plugin. It is meant for the `tatari-skills` marketplace as a
+`git-subdir` entry pinned to a release tag; that entry is not published yet. Its one skill, `bump:cli`, teaches an agent the
 release verbs, the gate verdict and the refusals, and installs the release binary (checksum
 verified) when `bump` is not on PATH. The plugin ships from the same tag as the CLI, so a
 change to a verb's behavior updates `plugin/skills/cli/SKILL.md` in the same PR.

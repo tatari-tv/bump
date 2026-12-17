@@ -71,8 +71,14 @@ It prints the line the PR body must carry, verbatim:
 Release: rides this PR (vX.Y.Z)
 ```
 
-Open the PR with `/pr:create` and put that line in the body. After the PR
-merges, from any worktree of the repo:
+Open the PR with `/pr:create` and put that line in the body.
+
+If the branch already has an open PR, `bump release` prints `open PR already
+exists for <branch>` and no hand-off. Do not run `/pr:create`. Check that the
+PR body carries `Release: rides this PR (vX.Y.Z)` (`gh pr view <branch> --json
+body`); if it does not, add the line with `/pr:revise` before the PR merges.
+
+After the PR merges, from any worktree of the repo:
 
 ```bash
 bump finish [--install "<cmd>"|--no-install] <REPO>
@@ -89,8 +95,11 @@ it, pushes the tag, and installs.
 Every refusal names its one exact next command. Run that command, then re-run
 the verb.
 
-- **Pending version** (the manifest version is not tagged yet): that version IS
-  the release. A re-run reuses it and never bumps past it.
+- **Pending version** (the manifest version is not tagged yet): on an ungated
+  repo, that version IS the release. A re-run reuses it and never bumps past it.
+  On a gated feature branch that inherited the untagged version from the
+  default branch, `bump release` bumps again and names the version it burns. To
+  ship the inherited version, run `bump finish` before `bump release`.
 - **Diff empty or version lines only:** never create a bump-only branch. The
   bump rides the feature PR. The one exception is the owner's order for a
   version-only release: `bump release --standalone "<the owner's exact words>"`.
@@ -120,6 +129,12 @@ After a `cargo install` of the repo, `bump` runs `<bin> --version` and fails
 unless the output names the tag as a whole word (`bump v0.4.6`). A
 `vX.Y.Z-N-g<sha>` or a bare `X.Y.Z` there is a build problem, not a version to
 accept. The tag already stands: to reinstall only, re-run `bump finish <REPO>`.
+
+Verify does not always run. It prints `verify: skipped (<reason>)` when the
+install command uses shell syntax, is not `cargo install`, sets its own install
+root (`--root`, `CARGO_INSTALL_ROOT=`, `CARGO_HOME=`), installs something other
+than this repo, or the crate has no binary name or no `clap` dependency. After a
+skip, run `<bin> --version` yourself before calling the version installed.
 
 ## Rules that never bend
 
