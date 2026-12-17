@@ -1,0 +1,15 @@
+{
+  "name": "bump",
+  "description": "Version, tag and release a git repo with the bump CLI: read the gate verdict (bump --gates), cut a release (bump release), tag a merged PR (bump finish), and install the CLI when it is missing",
+  "author": {
+    "name": "Scott Idler"
+  },
+  "keywords": [
+    "bump",
+    "release",
+    "version",
+    "tag",
+    "semver",
+    "tatari"
+  ]
+}

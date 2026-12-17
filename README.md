@@ -12,6 +12,17 @@ on a gated repo `/pr:create` does, so its body contract is enforced.
 cargo install --path .
 ```
 
+Release binaries for Linux (amd64, arm64) and macOS (x86_64, arm64) are attached to each
+GitHub release, with a `.sha256` file beside each tarball.
+
+## Claude Code plugin
+
+`plugin/` is a Claude Code plugin. It is meant for the `tatari-skills` marketplace as a
+`git-subdir` entry pinned to a release tag; that entry is not published yet. Its one skill, `bump:cli`, teaches an agent the
+release verbs, the gate verdict and the refusals, and installs the release binary (checksum
+verified) when `bump` is not on PATH. The plugin ships from the same tag as the CLI, so a
+change to a verb's behavior updates `plugin/skills/cli/SKILL.md` in the same PR.
+
 ## The release verbs (recommended)
 
 For releasing a repo, use `bump release` / `bump finish` -- they absorb every mechanical
