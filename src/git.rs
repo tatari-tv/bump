@@ -108,6 +108,61 @@ pub fn stage_all(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Stage the TRACKED subset of `files` (`git add -- <subset>`), skipping untracked paths.
+/// The release verbs' version commit stages through this, never `git add -A`, so an
+/// untracked file in the tree never rides into it. Two traps it steps around:
+/// `git ls-files --` with no pathspec lists EVERY tracked file, so empty input returns
+/// before git runs; and `git add -u -- <untracked>` exits 128 ("pathspec did not match"),
+/// so the tracked subset is filtered with `ls-files` first.
+pub fn stage_tracked(path: &Path, files: &[PathBuf]) -> Result<()> {
+    debug!("stage_tracked: path={} files={:?}", path.display(), files);
+    if files.is_empty() {
+        debug!("stage_tracked: no files given, nothing staged");
+        return Ok(());
+    }
+
+    let output = Command::new("git")
+        .args(["ls-files", "-z", "--"])
+        .args(files)
+        .current_dir(path)
+        .output()
+        .context("Failed to run git ls-files")?;
+    if !output.status.success() {
+        bail!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let tracked: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    // `ls-files` prints paths relative to `path`; compare each input in that spelling.
+    for f in files {
+        let relative = f.strip_prefix(path).unwrap_or(f);
+        if !tracked.iter().any(|t| Path::new(t) == relative) {
+            debug!("stage_tracked: skipping untracked {}", f.display());
+        }
+    }
+    if tracked.is_empty() {
+        debug!("stage_tracked: no tracked paths, nothing staged");
+        return Ok(());
+    }
+
+    let output = Command::new("git")
+        .args(["add", "--"])
+        .args(&tracked)
+        .current_dir(path)
+        .output()
+        .context("Failed to run git add")?;
+    if !output.status.success() {
+        bail!("git add failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    debug!("stage_tracked: staged {:?}", tracked);
+    Ok(())
+}
+
 /// Get list of staged files
 pub fn get_staged_files(path: &Path) -> Result<Vec<String>> {
     let output = Command::new("git")
@@ -284,6 +339,29 @@ pub fn has_uncommitted_changes(path: &Path) -> Result<bool> {
     Ok(!status.trim().is_empty())
 }
 
+/// Tracked paths whose working-tree content differs from the index (`git diff
+/// --name-only`): changes that exist but are not staged. Untracked files never appear.
+pub fn unstaged_files(path: &Path) -> Result<Vec<String>> {
+    debug!("unstaged_files: path={}", path.display());
+    let output = Command::new("git")
+        .args(["diff", "--name-only"])
+        .current_dir(path)
+        .output()
+        .context("Failed to run git diff")?;
+
+    if !output.status.success() {
+        bail!("git diff failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    let files: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    debug!("unstaged_files: {} path(s)", files.len());
+    Ok(files)
+}
+
 /// Check if there are any TRACKED uncommitted changes (staged or modified), ignoring
 /// untracked files. For paths that never `git add`: an untracked file can't ride into
 /// a commit that's never made, so it isn't a reason to refuse. Contrast with
@@ -304,11 +382,13 @@ pub fn has_tracked_changes(path: &Path) -> Result<bool> {
 }
 
 /// The raw `git status --porcelain` lines (`XY <path>`), untracked files included. Empty
-/// means a clean tree.
+/// means a clean tree. `--untracked-files=normal` overrides a repo's
+/// `status.showUntrackedFiles=no`, which would otherwise hide an untracked lockfile from
+/// the release refusal.
 pub fn porcelain_lines(path: &Path) -> Result<Vec<String>> {
     debug!("porcelain_lines: path={}", path.display());
     let output = Command::new("git")
-        .args(["status", "--porcelain"])
+        .args(["status", "--porcelain", "--untracked-files=normal"])
         .current_dir(path)
         .output()
         .context("Failed to run git status")?;
@@ -1402,6 +1482,62 @@ mod tests {
         let (origin, work) = bare_remote_and_clone();
         assert!(tags_at(work.path(), "no-such-rev").is_err());
         drop(origin);
+    }
+
+    /// A repo with one commit holding `README.md` and `tracked.txt`.
+    fn repo_with_tracked_file() -> TempDir {
+        let work = TempDir::new().unwrap();
+        let dir = work.path();
+        git_in(dir, &["init", "-q", "-b", "main"]);
+        git_in(dir, &["config", "user.email", "test@test.com"]);
+        git_in(dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("README.md"), "# test").unwrap();
+        std::fs::write(dir.join("tracked.txt"), "one").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "init"]);
+        work
+    }
+
+    #[test]
+    fn stage_tracked_stages_a_modified_tracked_file() {
+        let work = repo_with_tracked_file();
+        let dir = work.path();
+        std::fs::write(dir.join("tracked.txt"), "two").unwrap();
+        stage_tracked(dir, &[dir.join("tracked.txt")]).unwrap();
+        assert_eq!(get_staged_files(dir).unwrap(), vec!["tracked.txt".to_string()]);
+    }
+
+    #[test]
+    fn stage_tracked_skips_untracked_paths() {
+        let work = repo_with_tracked_file();
+        let dir = work.path();
+        std::fs::write(dir.join("tracked.txt"), "two").unwrap();
+        std::fs::write(dir.join("untracked.txt"), "new").unwrap();
+        stage_tracked(dir, &[dir.join("untracked.txt")]).expect("an untracked path is skipped, not an error");
+        assert!(get_staged_files(dir).unwrap().is_empty(), "nothing staged");
+
+        stage_tracked(dir, &[dir.join("tracked.txt"), dir.join("untracked.txt")]).unwrap();
+        assert_eq!(
+            get_staged_files(dir).unwrap(),
+            vec!["tracked.txt".to_string()],
+            "only the tracked path stages"
+        );
+        assert_eq!(
+            git_in(dir, &["status", "--porcelain", "--", "untracked.txt"]),
+            "?? untracked.txt",
+            "the untracked file stays untracked"
+        );
+    }
+
+    /// `git ls-files --` with no pathspec lists every tracked file; empty input must
+    /// return before git runs, or the modified sentinel below would be staged.
+    #[test]
+    fn stage_tracked_empty_input_stages_nothing() {
+        let work = repo_with_tracked_file();
+        let dir = work.path();
+        std::fs::write(dir.join("tracked.txt"), "two").unwrap();
+        stage_tracked(dir, &[]).unwrap();
+        assert!(get_staged_files(dir).unwrap().is_empty(), "the index is unchanged");
     }
 
     #[test]

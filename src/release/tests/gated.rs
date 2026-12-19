@@ -153,3 +153,39 @@ fn gated_generic_repo_is_unsupported() {
     assert!(pr.calls().is_empty(), "no PR touched on a refusal");
     drop(origin);
 }
+
+/// An untracked file neither blocks the gated release nor rides into the feature branch's
+/// version commit; it stays untracked and byte-identical.
+#[test]
+fn gated_release_leaves_untracked_file_out() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_gated_feature_branch("0.1.5");
+    let dir = work.path();
+    fs::write(dir.join("notes.md"), "handoff notes\n").unwrap();
+
+    let prev = set_probe("gated:pull_request");
+    let report = release(
+        dir,
+        &auto_opts(None, false),
+        &RecordingPusher::new(false),
+        &RecordingInstaller::new(),
+        &RecordingPr::new(),
+        &NoCi,
+    );
+    restore_probe(prev);
+
+    let report = report.expect("an untracked file does not block the gated release");
+    assert!(report.paused);
+    assert_eq!(report.tag, "v0.1.6");
+    assert_eq!(subject_of(dir, "HEAD"), "Bump version to v0.1.6");
+    assert_eq!(subject_of(dir, "HEAD~1"), "feature work");
+    let committed = git_ok(dir, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed, "Cargo.toml", "only the version file rides");
+    assert_eq!(
+        git_ok(dir, &["status", "--porcelain"]),
+        "?? notes.md",
+        "still untracked"
+    );
+    assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "handoff notes\n");
+    drop(origin);
+}

@@ -76,7 +76,7 @@ decided by `bump --gates` (never both):
 | Gated, feature branch where the title-guard slug != the branch name | refuses before any mutation, prints `git branch -m <slug>` |
 | Gated, on default with commits not on origin (stranded) | refuses with the literal rescue commands, never auto-rescued |
 | Gated, on default, clean, tagged | refuses "bump rides a feature PR", names `--standalone` |
-| Gate unknown, dirty tree, detached HEAD | refuses with the one exact fix; a dirty tree lists each `git status --porcelain` line and offers: commit them, `git stash -u`, remove them, or gitignore them |
+| Gate unknown, tracked changes, an untracked manifest/lockfile, or a symlinked version file, detached HEAD | refuses with the one exact fix; a refused tree lists each offending `git status --porcelain` line (and each symlinked version file) and says to commit, remove, or `git stash push -u -- <path>` them (plain `git stash` skips untracked files). Other untracked files are fine and never staged |
 
 `--standalone "<words>"` is the owner's words, verbatim: the one legitimate way to ship a
 release whose diff is empty or version-only. Re-asking for this order is a violation --

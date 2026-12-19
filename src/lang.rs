@@ -270,6 +270,37 @@ fn synced_lockfiles(project_type: ProjectType) -> &'static [&'static str] {
     }
 }
 
+/// Every project type; `version_bearing_names` walks it so a new type's manifest and
+/// synced lockfile join the release refusal list.
+const ALL_PROJECT_TYPES: [ProjectType; 4] = [
+    ProjectType::Rust,
+    ProjectType::Python,
+    ProjectType::Node,
+    ProjectType::Generic,
+];
+
+/// Root files a lockfile sync may WRITE without bump listing them as synced: with
+/// `package-lock.json` present, `npm install --package-lock-only` writes
+/// `npm-shrinkwrap.json` when it exists and keeps `yarn.lock` in step. They stay out of
+/// `synced_lockfiles` (the lockfile guard must not call them version-only); the release
+/// refusal alone uses them, so an UNTRACKED one cannot be rewritten by a release.
+pub const SYNC_SIDE_EFFECT_NAMES: [&str; 2] = ["npm-shrinkwrap.json", "yarn.lock"];
+
+/// Every root file name bump writes a version into or syncs (`Cargo.toml`, `Cargo.lock`,
+/// `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json`): the union of
+/// `manifest_files` and `synced_lockfiles` across project types, built from those two
+/// tables so the lists never diverge. `bump release` refuses an UNTRACKED file with one
+/// of these names, because detection and lockfile sync read the disk, not the index.
+pub fn version_bearing_names() -> &'static [&'static str] {
+    static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        ALL_PROJECT_TYPES
+            .iter()
+            .flat_map(|&t| manifest_files(t).iter().chain(synced_lockfiles(t)).copied())
+            .collect()
+    });
+    &NAMES
+}
+
 /// Check if the staged file set is only version-related files, which lets bump
 /// auto-generate the commit message instead of prompting the operator.
 ///
@@ -596,6 +627,27 @@ mod tests {
         assert!(
             touched.iter().any(|p| p.ends_with("pyproject.toml")),
             "touched must include pyproject.toml"
+        );
+    }
+
+    #[test]
+    fn version_bearing_names_holds_every_manifest_and_synced_lockfile() {
+        let mut names = version_bearing_names().to_vec();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec![
+                "Cargo.lock",
+                "Cargo.toml",
+                "package-lock.json",
+                "package.json",
+                "pyproject.toml",
+                "uv.lock"
+            ]
+        );
+        assert!(
+            !version_bearing_names().contains(&"poetry.lock"),
+            "bump never syncs poetry.lock"
         );
     }
 

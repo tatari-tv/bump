@@ -115,8 +115,12 @@ the verb.
   `bump.yml`. Never use `--no-ci-gate`; it is for a human at a terminal.
 - **`bump finish` says the bump never rode the PR:** stop and report. Fold the
   bump into the next feature PR.
-- **Dirty tree:** it lists each `git status --porcelain` line. Commit, stash,
-  remove, or gitignore them.
+- **Tracked changes, an untracked manifest/lockfile, or a symlinked version
+  file:** it lists each offending `git status --porcelain` line and each
+  `symlink <name> -> <target>`; replace a symlinked version file with a regular file. Commit them, remove them, or set them aside
+  with `git stash push -u -- <path>` (plain `git stash` skips untracked files),
+  then re-run. Other
+  untracked files are fine; they are never staged.
 
 ## Install and verify
 

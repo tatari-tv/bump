@@ -308,13 +308,14 @@ fn refuses_when_not_a_git_repo() {
     assert!(err.contains("not a git repository"), "got: {err}");
 }
 
-/// bash: `die "tree is dirty..."`.
+/// bash: `die "tree is dirty..."`. A modified TRACKED file refuses; an untracked one no
+/// longer does (`ungated_release_leaves_untracked_file_out`).
 #[test]
 fn refuses_dirty_tree() {
     let _guard = crate::ENV_LOCK.lock().unwrap();
     let (origin, work) = setup_released("0.1.5");
     let dir = work.path();
-    fs::write(dir.join("dirty.txt"), "x").unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() { println!(\"dirty\"); }\n").unwrap();
 
     let pusher = RecordingPusher::new(false);
     let installer = RecordingInstaller::new();
@@ -328,9 +329,9 @@ fn refuses_dirty_tree() {
     drop(origin);
 }
 
-/// Bug 5: the refusal names the files (porcelain lines, untracked included) and offers
-/// advice that works on untracked-only trees, where `git stash` alone says "No local
-/// changes to save".
+/// The refusal names the blocking files (tracked changes; an untracked scratch file is not
+/// one) and advises committing, removing, or `git stash push -u -- <path>`: every blocker is a tracked change or an
+/// untracked manifest/lockfile, so the untracked-only-tree advice of bug 5 no longer applies.
 #[test]
 fn dirty_tree_refusal_lists_the_files_and_working_advice() {
     let _guard = crate::ENV_LOCK.lock().unwrap();
@@ -351,13 +352,241 @@ fn dirty_tree_refusal_lists_the_files_and_working_advice() {
     .expect_err("dirty tree must refuse")
     .to_string();
     restore_probe(prev);
-    assert!(err.contains("?? scratch.txt"), "lists the untracked file: {err}");
     assert!(err.contains(" M Cargo.toml"), "lists the modified file: {err}");
     assert!(
-        err.contains("Commit them, `git stash -u`, remove them, or gitignore them"),
+        !err.contains("scratch.txt"),
+        "an untracked scratch file is not a blocker: {err}"
+    );
+    assert!(
+        err.contains(
+            "Commit them, remove them, or set them aside with `git stash push -u -- <path>`, then bump release"
+        ),
         "got: {err}"
     );
-    assert!(!err.contains("Commit or stash"), "the old advice is gone: {err}");
+    drop(origin);
+}
+
+/// An untracked file neither blocks the release nor rides into its version commit, and it
+/// is still untracked, byte-identical, afterwards.
+#[test]
+fn ungated_release_leaves_untracked_file_out() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_with_pending_commit("0.1.5");
+    let dir = work.path();
+    fs::write(dir.join("notes.md"), "handoff notes\n").unwrap();
+
+    let pusher = RecordingPusher::new(false);
+    let prev = set_probe("ungated");
+    let report = release(
+        dir,
+        &auto_opts(None, false),
+        &pusher,
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    );
+    restore_probe(prev);
+
+    let report = report.expect("an untracked file does not block the release");
+    assert_eq!(report.tag, "v0.1.6");
+    assert_eq!(subject_of(dir, "HEAD"), "Bump version to v0.1.6");
+    let committed = git_ok(dir, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed, "Cargo.toml", "only the version file rides");
+    assert_eq!(
+        git_ok(dir, &["status", "--porcelain"]),
+        "?? notes.md",
+        "still untracked"
+    );
+    assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "handoff notes\n");
+    drop(origin);
+}
+
+/// An untracked root lockfile refuses before any write: detection and lockfile sync read
+/// the disk, so letting it through would rewrite it (`cargo update`). Refused first, so no
+/// registry is needed.
+#[test]
+fn refuses_an_untracked_lockfile() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    let lock = "# not a real lockfile\n";
+    fs::write(dir.join("Cargo.lock"), lock).unwrap();
+    let head = git::head_sha(dir).unwrap();
+
+    let pusher = RecordingPusher::new(false);
+    let prev = set_probe("ungated");
+    let err = release(
+        dir,
+        &standalone_opts(None, "ship it"),
+        &pusher,
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect_err("an untracked lockfile must refuse")
+    .to_string();
+    restore_probe(prev);
+
+    assert!(err.contains("dirty"), "a DirtyTree refusal: {err}");
+    assert!(err.contains("?? Cargo.lock"), "lists the lockfile: {err}");
+    assert_eq!(
+        fs::read_to_string(dir.join("Cargo.lock")).unwrap(),
+        lock,
+        "bytes unchanged"
+    );
+    assert_eq!(read_cargo_version(dir), "0.1.5", "nothing written");
+    assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
+    assert!(pusher.calls().is_empty(), "nothing pushed");
+    drop(origin);
+}
+
+/// Audit finding: a repo with `status.showUntrackedFiles=no` hid an untracked lockfile
+/// from the refusal. The release read overrides it with `--untracked-files=normal`.
+#[test]
+fn refuses_an_untracked_lockfile_under_show_untracked_files_no() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    git_ok(dir, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(dir.join("Cargo.lock"), "# not a real lockfile\n").unwrap();
+
+    let prev = set_probe("ungated");
+    let err = release(
+        dir,
+        &standalone_opts(None, "ship it"),
+        &RecordingPusher::new(false),
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect_err("the config must not hide an untracked lockfile")
+    .to_string();
+    restore_probe(prev);
+    assert!(err.contains("?? Cargo.lock"), "lists the lockfile: {err}");
+    drop(origin);
+}
+
+/// Audit finding: npm writes `npm-shrinkwrap.json` / `yarn.lock` during a
+/// `package-lock.json` sync, so an untracked one refuses like a synced lockfile.
+#[test]
+fn refuses_an_untracked_npm_side_effect_file() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    for name in lang::SYNC_SIDE_EFFECT_NAMES {
+        let (origin, work) = setup_released("0.1.5");
+        let dir = work.path();
+        fs::write(dir.join(name), "x\n").unwrap();
+
+        let prev = set_probe("ungated");
+        let err = release(
+            dir,
+            &standalone_opts(None, "ship it"),
+            &RecordingPusher::new(false),
+            &RecordingInstaller::new(),
+            &no_pr(),
+            &NoCi,
+        )
+        .expect_err("an untracked npm side-effect file must refuse")
+        .to_string();
+        restore_probe(prev);
+        assert!(err.contains(&format!("?? {name}")), "lists {name}: {err}");
+        drop(origin);
+    }
+}
+
+/// Audit finding: with two manifest types the staged set is not version-only for the one
+/// policy type, so the release commit used to open the editor. It now writes a fixed
+/// subject, as `version_commit_to` does.
+#[test]
+fn release_commit_with_two_manifest_types_uses_a_fixed_subject() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    fs::write(
+        dir.join("package.json"),
+        "{\n  \"name\": \"x\",\n  \"version\": \"0.1.5\"\n}\n",
+    )
+    .unwrap();
+    git_ok(dir, &["add", "package.json"]);
+    git_ok(dir, &["commit", "-m", "add package.json"]);
+
+    let prev = set_probe("ungated");
+    release(
+        dir,
+        &auto_opts(None, false),
+        &RecordingPusher::new(false),
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect("two manifest types release without an editor");
+    restore_probe(prev);
+    assert_eq!(subject_of(dir, "HEAD"), "Bump version to v0.1.6");
+    drop(origin);
+}
+
+/// CodeRabbit on PR #6: a version file that is a symlink takes the write in its target,
+/// which bump never names for staging; an UNTRACKED target never shows in `git diff`
+/// either. The release refuses before anything is written, tracked target or not.
+#[test]
+fn refuses_a_symlinked_version_file() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    for track_target in [true, false] {
+        let (origin, work) = setup_released("0.1.5");
+        let dir = work.path();
+        fs::rename(dir.join("Cargo.toml"), dir.join("manifest.toml")).unwrap();
+        std::os::unix::fs::symlink("manifest.toml", dir.join("Cargo.toml")).unwrap();
+        if track_target {
+            git_ok(dir, &["add", "-A"]);
+        } else {
+            git_ok(dir, &["rm", "--cached", "-q", "Cargo.toml"]);
+            git_ok(dir, &["add", "Cargo.toml"]);
+        }
+        git_ok(dir, &["commit", "-m", "symlink the manifest"]);
+        let head = git::head_sha(dir).unwrap();
+        let before = fs::read_to_string(dir.join("manifest.toml")).unwrap();
+
+        let pusher = RecordingPusher::new(false);
+        let prev = set_probe("ungated");
+        let err = release(
+            dir,
+            &auto_opts(None, false),
+            &pusher,
+            &RecordingInstaller::new(),
+            &no_pr(),
+            &NoCi,
+        )
+        .expect_err("a symlinked version file must refuse")
+        .to_string();
+        restore_probe(prev);
+
+        assert!(
+            err.contains("symlink Cargo.toml -> manifest.toml"),
+            "track_target={track_target}: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("manifest.toml")).unwrap(),
+            before,
+            "track_target={track_target}: nothing written"
+        );
+        assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
+        assert!(pusher.calls().is_empty(), "nothing pushed");
+        drop(origin);
+    }
+}
+
+/// The second guard: after staging, a tracked change left unstaged (a write that missed
+/// the index) refuses the commit.
+#[test]
+fn assert_staged_exactly_refuses_an_unstaged_tracked_change() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    fs::write(dir.join("Cargo.toml"), "# edited, never staged\n").unwrap();
+    let err = assert_staged_exactly(dir, &[])
+        .expect_err("an unstaged tracked change must refuse")
+        .to_string();
+    assert!(err.contains("left tracked change(s) unstaged"), "got: {err}");
+    assert!(err.contains("Cargo.toml"), "names the path: {err}");
     drop(origin);
 }
 

@@ -6,7 +6,7 @@ use super::*;
 /// reports the exact lines the `/pr:create` body must carry. A PR opened inside bump is
 /// invisible to the PreToolUse guards on `/pr:create` (tatari-tv/drata-cli#18), so this
 /// pins that bump never opens one. Break-the-code proof (design doc, Testing Strategy):
-/// remove the `never_amend` short-circuit and the `HEAD~1` assertion fails, because the
+/// remove the `release_commit` short-circuit and the `HEAD~1` assertion fails, because the
 /// bump amends the feature commit.
 #[test]
 fn gated_release_never_opens_a_pr_and_hands_off_the_release_line() {
@@ -88,6 +88,44 @@ fn inherited_pending_version_bumps_again() {
     assert!(notice.contains("bump finish"), "notice: {notice}");
     assert_no_tag_anywhere(dir, "v0.1.6");
     assert_no_tag_anywhere(dir, "v0.1.7");
+    drop(origin);
+}
+
+/// The inherited-pending row commits through `version_commit_to`: an untracked file
+/// neither blocks it nor rides into the version commit, and stays untracked.
+#[test]
+fn inherited_pending_leaves_untracked_file_out() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_pending_on_origin("0.1.5", "0.1.6");
+    let dir = work.path();
+    git_ok(dir, &["checkout", "-b", "more-work"]);
+    fs::write(dir.join("work.txt"), "work").unwrap();
+    git_ok(dir, &["add", "-A"]);
+    git_ok(dir, &["commit", "-m", "fix: more work"]);
+    fs::write(dir.join("notes.md"), "handoff notes\n").unwrap();
+
+    let prev = set_probe("gated:pull_request");
+    let report = release(
+        dir,
+        &auto_opts(None, false),
+        &RecordingPusher::new(false),
+        &RecordingInstaller::new(),
+        &RecordingPr::new(),
+        &NoCi,
+    );
+    restore_probe(prev);
+
+    let report = report.expect("an untracked file does not block the inherited-pending bump");
+    assert_eq!(report.tag, "v0.1.7");
+    assert_eq!(subject_of(dir, "HEAD"), "Bump version to v0.1.7");
+    let committed = git_ok(dir, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed, "Cargo.toml", "only the version file rides");
+    assert_eq!(
+        git_ok(dir, &["status", "--porcelain"]),
+        "?? notes.md",
+        "still untracked"
+    );
+    assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "handoff notes\n");
     drop(origin);
 }
 
