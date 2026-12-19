@@ -199,7 +199,9 @@ enum ReleaseState {
     /// Ungated, nothing ahead, the version already tagged, WITH the owner's standalone order:
     /// the version commit is the release (made with `force`, the tip carries the old tag).
     UngatedStandalone { target_tag: String, default: String },
-    /// Dirty working tree; `files` are the `git status --porcelain` lines.
+    /// The tree blocks a release: a tracked change (modified, staged, or newly added) or
+    /// an untracked root manifest/lockfile. `files` are those `git status --porcelain`
+    /// lines (`release_blockers`); any other untracked file does not refuse.
     DirtyTree { files: Vec<String> },
     /// Detached HEAD.
     DetachedHead,
@@ -641,6 +643,79 @@ pub fn release<P: Pusher, I: Installer, R: Pr, C: Ci>(
     execute(dir, opts, &config, state, &ports)
 }
 
+/// The `git status --porcelain` lines that block a release commit: every tracked change
+/// (anything but `??`), plus an untracked file named in `lang::version_bearing_names()` at
+/// the root of `dir`. Detection and lockfile sync read the disk, so an untracked manifest
+/// or lockfile would be detected or rewritten; every other untracked file is left alone,
+/// since the release commit stages only the tracked version files bump wrote.
+pub(crate) fn release_blockers(dir: &Path) -> Result<Vec<String>> {
+    debug!("release_blockers: dir={}", dir.display());
+    // Porcelain paths are relative to the repo root; detection runs at `dir`, so a
+    // version-bearing name counts under `dir`'s prefix (empty at the root).
+    let prefix = git::repo_root(dir)?.prefix;
+    let blocking_untracked: Vec<String> = lang::version_bearing_names()
+        .iter()
+        .map(|name| {
+            if prefix.is_empty() {
+                format!("?? {name}")
+            } else {
+                format!("?? {prefix}/{name}")
+            }
+        })
+        .collect();
+    let blockers: Vec<String> = git::porcelain_lines(dir)?
+        .into_iter()
+        .filter(|line| !line.starts_with("?? ") || blocking_untracked.contains(line))
+        .collect();
+    debug!("release_blockers: {} blocking line(s): {:?}", blockers.len(), blockers);
+    Ok(blockers)
+}
+
+/// Bail when `release_blockers` finds anything. The two release commit sites call this
+/// before any write: gated `--standalone` checks out a branch after `classify`, so the
+/// classification alone cannot vouch for the tree the commit sees.
+pub(crate) fn refuse_release_blockers(dir: &Path) -> Result<()> {
+    let blockers = release_blockers(dir)?;
+    if !blockers.is_empty() {
+        bail!(
+            "the release commit refuses: tracked changes or an untracked manifest/lockfile in the tree.\n{}\n\
+             Commit or stash them, then bump release",
+            blockers.join("\n")
+        );
+    }
+    Ok(())
+}
+
+/// Fail closed unless every staged path is one of the version files bump wrote. Run
+/// after `git::stage_tracked`, before each release commit: nothing outside `touched` may
+/// ride into a release.
+pub(crate) fn assert_staged_within(dir: &Path, touched: &[PathBuf]) -> Result<()> {
+    debug!("assert_staged_within: dir={} touched={:?}", dir.display(), touched);
+    // `get_staged_files` prints repo-root-relative paths; `touched` holds `dir.join(..)`
+    // paths, which may spell the root through a symlink, so canonicalize both sides.
+    let root = git::repo_root(dir)?.root;
+    let allowed: Vec<PathBuf> = touched
+        .iter()
+        .map(|p| {
+            let canonical = p
+                .canonicalize()
+                .with_context(|| format!("version file {} is missing after the write", p.display()))?;
+            Ok(canonical.strip_prefix(&root).unwrap_or(&canonical).to_path_buf())
+        })
+        .collect::<Result<_>>()?;
+    let extra: Vec<String> = git::get_staged_files(dir)?
+        .into_iter()
+        .filter(|staged| !allowed.iter().any(|a| a == Path::new(staged)))
+        .collect();
+    if !extra.is_empty() {
+        bail!(
+            "refusing the release commit: staged path(s) outside the version files bump wrote:\n{}",
+            extra.join("\n")
+        );
+    }
+    Ok(())
+}
+
 /// Inspect git + gate facts and return the typed state. Read-only except for the
 /// preconditional `git fetch origin <default>` (updates the remote-tracking ref).
 fn classify(dir: &Path, opts: &ReleaseOpts) -> Result<ReleaseState> {
@@ -649,7 +724,7 @@ fn classify(dir: &Path, opts: &ReleaseOpts) -> Result<ReleaseState> {
     if !git::is_git_repo(dir) {
         bail!("not a git repository: {}", dir.display());
     }
-    let files = git::porcelain_lines(dir)?;
+    let files = release_blockers(dir)?;
     if !files.is_empty() {
         return Ok(ReleaseState::DirtyTree { files });
     }
@@ -1043,9 +1118,9 @@ fn execute<P: Pusher, I: Installer, R: Pr, C: Ci>(
              {STANDALONE_DOOR}"
         ),
         ReleaseState::DirtyTree { files } => bail!(
-            "the working tree is dirty; bump release only performs the mechanical release on a CLEAN tree.\n\
+            "the working tree is dirty: tracked changes or an untracked manifest/lockfile.\n\
              {}\n\
-             Commit them, `git stash -u`, remove them, or gitignore them, then bump release",
+             Commit or stash them, then bump release",
             files.join("\n")
         ),
         ReleaseState::DetachedHead => bail!(
@@ -1201,7 +1276,9 @@ fn execute_release<P: Pusher, I: Installer, R: Pr, C: Ci>(
     if opts.dry_run {
         let install_command = resolve_install(dir, &opts.install, config);
         let force_flag = if force { " --force" } else { "" };
-        println!("[dry-run] bump --no-tag{force_flag}  (commit the version bump for {target_tag})");
+        println!(
+            "[dry-run] bump --no-tag{force_flag}  (commit the version bump for {target_tag}; stages only the version files)"
+        );
         println!("[dry-run] git push --no-follow-tags origin {default}");
         println!("[dry-run] (confirm HEAD is on origin/{default} before tagging)");
         echo_tag_steps(
@@ -1218,8 +1295,9 @@ fn execute_release<P: Pusher, I: Installer, R: Pr, C: Ci>(
         });
     }
 
-    // 1. The version commit is the existing `--no-tag` code path (version bump + commit,
-    //    no tag). Reused verbatim -- release never re-implements commit/version logic.
+    // 1. The version commit runs the `--no-tag` code path (version bump + commit, no tag)
+    //    with `release_commit` set: it stages only the version files bump wrote, which a
+    //    hand-run `bump --no-tag` (`git add -A`) does not.
     version_commit(dir, opts.bump_type.unwrap_or_default(), force)?;
     // 2. Push the branch FIRST.
     ports.pusher.push_branch(dir, default)?;
@@ -1402,7 +1480,7 @@ fn execute_gated<P: Pusher, I: Installer, R: Pr, C: Ci>(
         });
     }
 
-    // 1. The version commit: always a NEW commit, never an amend (`never_amend`).
+    // 1. The version commit: always a NEW commit, never an amend (`release_commit`).
     match &commit {
         VersionCommit::Level { level, force } => version_commit(dir, *level, *force)?,
         VersionCommit::To(target) => version_commit_to(dir, target)?,
@@ -1445,8 +1523,9 @@ fn execute_gated<P: Pusher, I: Installer, R: Pr, C: Ci>(
 }
 
 /// The internal version commit: bump the version file(s) and commit, NO tag. This is
-/// exactly `bump --no-tag`'s `process_directory` code path, reused. `force` passes the
-/// "HEAD already has a tag" guard; only the two standalone rows set it.
+/// `bump --no-tag`'s `process_directory` code path with `release_commit` set (new commit,
+/// release tree check, version-files-only staging). `force` passes the "HEAD already has a
+/// tag" guard; only the two standalone rows set it.
 fn version_commit(dir: &Path, bump_type: BumpType, force: bool) -> Result<()> {
     debug!(
         "version_commit: dir={} bump_type={:?} force={}",
@@ -1470,18 +1549,19 @@ fn version_commit(dir: &Path, bump_type: BumpType, force: bool) -> Result<()> {
         directories: Vec::new(),
         // The release verb's own bump commit must never silently rewrite a commit that
         // might already be public (a re-run after a partial push, a branch someone else
-        // fetched): always a new commit, never `process_directory`'s amend fallback.
-        never_amend: true,
+        // fetched), and must never sweep an untracked file in: see `Cli::release_commit`.
+        release_commit: true,
     };
     process_directory(dir, &cli, bump_type)
 }
 
 /// The version commit to an EXACT version, for the inherited-pending row: the manifest
 /// is already above the latest tag, which `process_directory`'s `determine_version_action`
-/// refuses as a mismatch. Same manifest validation and lockstep write as `process_directory`,
-/// then a new commit (the tree is clean at classification, so only version files stage).
+/// refuses as a mismatch. Same release tree check, manifest validation and lockstep write as
+/// `process_directory`, then a new commit holding only the tracked version files written.
 fn version_commit_to(dir: &Path, target: &Version) -> Result<()> {
     debug!("version_commit_to: dir={} target={}", dir.display(), target);
+    refuse_release_blockers(dir)?;
     let config = config::load(dir)?;
     let skip_members = config::effective_skip_members(&[], &config);
     let manifests = lang::detect(dir)?;
@@ -1489,8 +1569,9 @@ fn version_commit_to(dir: &Path, target: &Version) -> Result<()> {
         m.validate(&skip_members)?;
     }
     let tag = version::format_tag(target);
-    lang::write_all(&manifests, target)?;
-    git::stage_all(dir)?;
+    let touched = lang::write_all(&manifests, target)?;
+    git::stage_tracked(dir, &touched)?;
+    assert_staged_within(dir, &touched)?;
     git::commit(dir, &format!("Bump version to {tag}"))?;
     println!(
         "Committed version bump to {} (no tag)",

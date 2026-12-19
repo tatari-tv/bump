@@ -688,12 +688,18 @@ pub(crate) fn process_directory(dir: &Path, cli: &Cli, bump_type: BumpType) -> R
         bail!("Tag {} already exists", new_tag);
     }
 
-    // 7. Check for uncommitted changes to determine workflow
-    let has_changes = git::has_uncommitted_changes(dir)?;
-
-    // Capture the pre-bump dirty set BEFORE any mutation, so the lockfile guard can
-    // distinguish a bump-synced lockfile from one the user had already changed.
-    let predirty_files = git::dirty_files(dir)?;
+    // 7. Check for uncommitted changes to determine workflow. A release commit first
+    //    refuses a tree with tracked changes or an untracked manifest/lockfile; past that
+    //    check the tree is tracked-clean, so it always takes the clean-tree workflow and
+    //    nothing was dirty before the write (other untracked files never stage).
+    let (has_changes, predirty_files) = if cli.release_commit {
+        release::refuse_release_blockers(dir)?;
+        (false, Vec::new())
+    } else {
+        // Capture the pre-bump dirty set BEFORE any mutation, so the lockfile guard can
+        // distinguish a bump-synced lockfile from one the user had already changed.
+        (git::has_uncommitted_changes(dir)?, git::dirty_files(dir)?)
+    };
 
     // 8. Handle dry-run. It runs the same refusal the real run does (a clean tree whose
     //    HEAD already has a tag, unless --force), so a dry-run never promises what the
@@ -707,7 +713,7 @@ pub(crate) fn process_directory(dir: &Path, cli: &Cli, bump_type: BumpType) -> R
         } else {
             Vec::new()
         };
-        let is_pushed = cli.never_amend || git::is_head_pushed(dir)?;
+        let is_pushed = cli.release_commit || git::is_head_pushed(dir)?;
         for line in dry_run_lines(&DryRunPlan {
             update_files: &update_files,
             create_tag,
@@ -772,20 +778,29 @@ pub(crate) fn process_directory(dir: &Path, cli: &Cli, bump_type: BumpType) -> R
             bail!("{HEAD_ALREADY_TAGGED}");
         }
 
-        // Check if HEAD has been pushed. `never_amend` (set by the release verbs, never by
-        // an operator flag) forces the "create a new commit" branch below even when this
-        // check alone would say HEAD is unpushed.
-        let is_pushed = cli.never_amend || git::is_head_pushed(dir)?;
+        // Check if HEAD has been pushed. `release_commit` (set by the release verbs, never
+        // by an operator flag) forces the "create a new commit" branch below even when
+        // this check alone would say HEAD is unpushed.
+        let is_pushed = cli.release_commit || git::is_head_pushed(dir)?;
 
         // Update version file(s): write EVERY detected manifest in lockstep and sync
         // their lockfiles.
-        if action.needs_file_update {
+        let touched = if action.needs_file_update {
             let touched = lang::write_all(&manifests, &action.target_version)?;
             info!("Updated manifest(s) to version {}: {:?}", new_file_version, touched);
-        }
+            touched
+        } else {
+            Vec::new()
+        };
 
-        // Stage changes
-        git::stage_all(dir)?;
+        // Stage changes: a release commit stages only the tracked version files written
+        // and fails closed on anything else staged; plain bump commits the operator's work.
+        if cli.release_commit {
+            git::stage_tracked(dir, &touched)?;
+            release::assert_staged_within(dir, &touched)?;
+        } else {
+            git::stage_all(dir)?;
+        }
         let staged_files = git::get_staged_files(dir)?;
 
         if is_pushed {
@@ -855,7 +870,7 @@ pub(crate) fn process_directory(dir: &Path, cli: &Cli, bump_type: BumpType) -> R
         // which can land the tag even when the branch push is rejected).
         let branch = git::current_branch(dir).unwrap_or_else(|_| "<branch>".to_string());
         println!("Run: git push origin {branch} && git push origin {new_tag}");
-    } else if !cli.never_amend {
+    } else if !cli.release_commit {
         // The release verb drives its own push/tag, so this hint is only for a hand-run
         // `bump --no-tag`.
         println!(
@@ -2001,6 +2016,36 @@ name = "test-pkg"
         assert!(git::tag_exists(dir, "v0.1.5").unwrap(), "prior tag untouched");
         let version = read_file_version(dir, ProjectType::Rust).unwrap().unwrap();
         assert_eq!(version, "0.1.6", "version file must still be bumped");
+    }
+
+    /// Plain `bump` (no subcommand) still commits the operator's work with the version:
+    /// an untracked new source file and a modified tracked file both land in the version
+    /// commit (`git add -A`). Only the release verbs stage version files alone.
+    #[test]
+    fn plain_bump_commits_untracked_work_with_the_version() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        setup_git_repo(dir);
+        create_cargo_toml(dir, Some("0.1.5"));
+        create_initial_commit(dir);
+        create_git_tag(dir, "v0.1.5");
+        fs::write(dir.join("README.md"), "# Test\nmore").unwrap();
+        fs::write(dir.join("new.rs"), "fn new() {}\n").unwrap();
+
+        // -a keeps `determine_commit_message` off the editor for a non-version staged set.
+        let cli = Cli::try_parse_from(["bump", "-a"]).unwrap();
+        let prev = set_probe("ungated");
+        let result = process_directory(dir, &cli, BumpType::Patch);
+        restore_probe(prev);
+        result.unwrap();
+
+        let committed = git_in(dir, &["show", "--name-only", "--format=", "HEAD"]);
+        let mut files: Vec<&str> = committed.lines().collect();
+        files.sort_unstable();
+        assert_eq!(files, vec!["Cargo.toml", "README.md", "new.rs"]);
+        assert_eq!(git_in(dir, &["status", "--porcelain"]), "", "nothing left behind");
+        assert!(git::tag_exists(dir, "v0.1.6").unwrap(), "plain bump tags");
     }
 
     /// Phase 1 success criterion / regression test for the amend fix: a branch cut from

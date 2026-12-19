@@ -308,13 +308,14 @@ fn refuses_when_not_a_git_repo() {
     assert!(err.contains("not a git repository"), "got: {err}");
 }
 
-/// bash: `die "tree is dirty..."`.
+/// bash: `die "tree is dirty..."`. A modified TRACKED file refuses; an untracked one no
+/// longer does (`ungated_release_leaves_untracked_file_out`).
 #[test]
 fn refuses_dirty_tree() {
     let _guard = crate::ENV_LOCK.lock().unwrap();
     let (origin, work) = setup_released("0.1.5");
     let dir = work.path();
-    fs::write(dir.join("dirty.txt"), "x").unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() { println!(\"dirty\"); }\n").unwrap();
 
     let pusher = RecordingPusher::new(false);
     let installer = RecordingInstaller::new();
@@ -328,9 +329,9 @@ fn refuses_dirty_tree() {
     drop(origin);
 }
 
-/// Bug 5: the refusal names the files (porcelain lines, untracked included) and offers
-/// advice that works on untracked-only trees, where `git stash` alone says "No local
-/// changes to save".
+/// The refusal names the blocking files (tracked changes; an untracked scratch file is not
+/// one) and advises "Commit or stash them": every blocker is a tracked change or an
+/// untracked manifest/lockfile, so the untracked-only-tree advice of bug 5 no longer applies.
 #[test]
 fn dirty_tree_refusal_lists_the_files_and_working_advice() {
     let _guard = crate::ENV_LOCK.lock().unwrap();
@@ -351,13 +352,86 @@ fn dirty_tree_refusal_lists_the_files_and_working_advice() {
     .expect_err("dirty tree must refuse")
     .to_string();
     restore_probe(prev);
-    assert!(err.contains("?? scratch.txt"), "lists the untracked file: {err}");
     assert!(err.contains(" M Cargo.toml"), "lists the modified file: {err}");
     assert!(
-        err.contains("Commit them, `git stash -u`, remove them, or gitignore them"),
-        "got: {err}"
+        !err.contains("scratch.txt"),
+        "an untracked scratch file is not a blocker: {err}"
     );
-    assert!(!err.contains("Commit or stash"), "the old advice is gone: {err}");
+    assert!(err.contains("Commit or stash them, then bump release"), "got: {err}");
+    drop(origin);
+}
+
+/// An untracked file neither blocks the release nor rides into its version commit, and it
+/// is still untracked, byte-identical, afterwards.
+#[test]
+fn ungated_release_leaves_untracked_file_out() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_with_pending_commit("0.1.5");
+    let dir = work.path();
+    fs::write(dir.join("notes.md"), "handoff notes\n").unwrap();
+
+    let pusher = RecordingPusher::new(false);
+    let prev = set_probe("ungated");
+    let report = release(
+        dir,
+        &auto_opts(None, false),
+        &pusher,
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    );
+    restore_probe(prev);
+
+    let report = report.expect("an untracked file does not block the release");
+    assert_eq!(report.tag, "v0.1.6");
+    assert_eq!(subject_of(dir, "HEAD"), "Bump version to v0.1.6");
+    let committed = git_ok(dir, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed, "Cargo.toml", "only the version file rides");
+    assert_eq!(
+        git_ok(dir, &["status", "--porcelain"]),
+        "?? notes.md",
+        "still untracked"
+    );
+    assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "handoff notes\n");
+    drop(origin);
+}
+
+/// An untracked root lockfile refuses before any write: detection and lockfile sync read
+/// the disk, so letting it through would rewrite it (`cargo update`). Refused first, so no
+/// registry is needed.
+#[test]
+fn refuses_an_untracked_lockfile() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    let lock = "# not a real lockfile\n";
+    fs::write(dir.join("Cargo.lock"), lock).unwrap();
+    let head = git::head_sha(dir).unwrap();
+
+    let pusher = RecordingPusher::new(false);
+    let prev = set_probe("ungated");
+    let err = release(
+        dir,
+        &standalone_opts(None, "ship it"),
+        &pusher,
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect_err("an untracked lockfile must refuse")
+    .to_string();
+    restore_probe(prev);
+
+    assert!(err.contains("dirty"), "a DirtyTree refusal: {err}");
+    assert!(err.contains("?? Cargo.lock"), "lists the lockfile: {err}");
+    assert_eq!(
+        fs::read_to_string(dir.join("Cargo.lock")).unwrap(),
+        lock,
+        "bytes unchanged"
+    );
+    assert_eq!(read_cargo_version(dir), "0.1.5", "nothing written");
+    assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
+    assert!(pusher.calls().is_empty(), "nothing pushed");
     drop(origin);
 }
 

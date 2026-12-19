@@ -83,12 +83,18 @@ pub struct Cli {
     #[arg(value_name = "DIRECTORIES")]
     pub directories: Vec<PathBuf>,
 
-    /// Never fall back to amending the previous commit, even when HEAD looks unpushed --
-    /// always create a NEW commit. Not a CLI flag: `#[arg(skip)]` because the release
-    /// verbs set this programmatically before delegating into the shared bump logic; no
-    /// operator flag should let an ordinary `bump` invocation flip it.
+    /// This `process_directory` run is a release verb's version commit. Four effects:
+    /// - a NEW commit, never the amend fallback, even when HEAD looks unpushed;
+    /// - the release tree check (`release::release_blockers`) refuses before any write;
+    /// - only the tracked version files bump wrote are staged (`git::stage_tracked`),
+    ///   never `git add -A`, so an untracked file never rides into the commit;
+    /// - no "Next:" `--no-tag` hint, since the verb drives its own push.
+    ///
+    /// Not a CLI flag: `#[arg(skip)]` because the release verbs set this programmatically
+    /// before delegating into the shared bump logic; no operator flag should let an
+    /// ordinary `bump` invocation flip it.
     #[arg(skip)]
-    pub never_amend: bool,
+    pub release_commit: bool,
 }
 
 /// The two release verbs. `None` (no subcommand) is today's legacy `bump` behavior,
