@@ -19,7 +19,7 @@ A tag is immutable. A stale `plugin/` inside a tag costs a new release.
 ## Publishing the plugin
 
 `tatari-skills/.claude-plugin/marketplace.json` pins `plugin/` by `ref` to a release
-tag. Tagging here does not update the plugin; the weekly `pointer-refs` workflow in
+tag. Tagging here does not update the plugin; the weekday `pointer-refs` workflow in
 `tatari-skills` proposes the pin bump. Read the tag's copy before pinning:
 `git show <tag>:plugin/skills/cli/SKILL.md`.
 

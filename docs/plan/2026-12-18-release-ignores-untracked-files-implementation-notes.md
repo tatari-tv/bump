@@ -42,3 +42,18 @@ Code restored after each check; `otto ci` green on the restored tree.
 
 ### Open questions
 - A regression in release staging hangs these tests under an interactive `$EDITOR` (the editor opens) rather than failing. Pin `VISUAL`/`EDITOR` to `false` in the release-test fixtures (under `ENV_LOCK`) so it fails fast? Not done: outside Phase 1's bullets.
+
+## Phase 2: The three surfaces agree
+### Design decisions
+- Release help, README state-table row, and the SKILL.md bullet all state the Phase 1 contract: tracked changes or an untracked manifest/lockfile refuse; other untracked files are fine and never staged; advice is commit or stash. Files: `src/cli.rs`, `README.md`, `plugin/skills/cli/SKILL.md`. The old `git stash -u` / remove / gitignore advice was dropped because it contradicted the release refusal text ("Commit or stash them, then bump release").
+- `CLAUDE.md`: "weekly" -> "weekday" `pointer-refs`, per the doc's cron citation.
+- Phase 1's open question (release test fixtures hang under an interactive $EDITOR if staging regresses): not adopted in this build. Release commits stage only version files, so determine_commit_message never prompts on a passing build; a regression hangs visibly rather than passing. Parked as a test-hardening follow-up.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- Reworded the SKILL.md bullet title (not just body) vs keeping "Dirty tree": the old title named a condition that is no longer the contract.
+
+### Open questions
+- None.
