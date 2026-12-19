@@ -2,7 +2,7 @@
 
 **Author:** Scott Idler
 **Date:** 2026-12-18
-**Status:** Approved
+**Status:** Implemented
 **Review Passes Completed:** 5/5 (panel round 1 folded in; see Resolved Decisions)
 
 ## Summary
