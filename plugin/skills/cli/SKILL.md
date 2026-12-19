@@ -116,7 +116,9 @@ the verb.
 - **`bump finish` says the bump never rode the PR:** stop and report. Fold the
   bump into the next feature PR.
 - **Tracked changes or an untracked manifest/lockfile:** it lists each offending
-  `git status --porcelain` line. Commit or stash them, then re-run. Other
+  `git status --porcelain` line. Commit them, remove them, or set them aside
+  with `git stash push -u -- <path>` (plain `git stash` skips untracked files),
+  then re-run. Other
   untracked files are fine; they are never staged.
 
 ## Install and verify

@@ -655,6 +655,7 @@ pub(crate) fn release_blockers(dir: &Path) -> Result<Vec<String>> {
     let prefix = git::repo_root(dir)?.prefix;
     let blocking_untracked: Vec<String> = lang::version_bearing_names()
         .iter()
+        .chain(lang::SYNC_SIDE_EFFECT_NAMES.iter())
         .map(|name| {
             if prefix.is_empty() {
                 format!("?? {name}")
@@ -679,7 +680,7 @@ pub(crate) fn refuse_release_blockers(dir: &Path) -> Result<()> {
     if !blockers.is_empty() {
         bail!(
             "the release commit refuses: tracked changes or an untracked manifest/lockfile in the tree.\n{}\n\
-             Commit or stash them, then bump release",
+             Commit them, remove them, or set them aside with `git stash push -u -- <path>`, then bump release",
             blockers.join("\n")
         );
     }
@@ -1120,7 +1121,7 @@ fn execute<P: Pusher, I: Installer, R: Pr, C: Ci>(
         ReleaseState::DirtyTree { files } => bail!(
             "the working tree is dirty: tracked changes or an untracked manifest/lockfile.\n\
              {}\n\
-             Commit or stash them, then bump release",
+             Commit them, remove them, or set them aside with `git stash push -u -- <path>`, then bump release",
             files.join("\n")
         ),
         ReleaseState::DetachedHead => bail!(
@@ -1539,7 +1540,10 @@ fn version_commit(dir: &Path, bump_type: BumpType, force: bool) -> Result<()> {
         minor: bump_type == BumpType::Minor,
         dry_run: false,
         message: None,
-        automatic: false,
+        // A fixed "Bump version to <tag>" subject, as `version_commit_to` writes: with
+        // more than one manifest type the staged set is not "version-only" for the one
+        // policy type, and `determine_commit_message` would open the editor.
+        automatic: true,
         force,
         no_tag: true,
         tag_only: false,

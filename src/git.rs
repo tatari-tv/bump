@@ -359,11 +359,13 @@ pub fn has_tracked_changes(path: &Path) -> Result<bool> {
 }
 
 /// The raw `git status --porcelain` lines (`XY <path>`), untracked files included. Empty
-/// means a clean tree.
+/// means a clean tree. `--untracked-files=normal` overrides a repo's
+/// `status.showUntrackedFiles=no`, which would otherwise hide an untracked lockfile from
+/// the release refusal.
 pub fn porcelain_lines(path: &Path) -> Result<Vec<String>> {
     debug!("porcelain_lines: path={}", path.display());
     let output = Command::new("git")
-        .args(["status", "--porcelain"])
+        .args(["status", "--porcelain", "--untracked-files=normal"])
         .current_dir(path)
         .output()
         .context("Failed to run git status")?;

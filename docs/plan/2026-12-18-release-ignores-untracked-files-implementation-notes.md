@@ -57,3 +57,31 @@ Code restored after each check; `otto ci` green on the restored tree.
 
 ### Open questions
 - None.
+
+## Implementation audit (panel round 2): folded findings
+
+Source: `~/.cache/review-panel/runs/b6c9f867/synthesis.md` (Round 2). 0 must-fix, 4 cheap-win (all folded), 2 defer, 1 dropped.
+
+### Design decisions
+- Cheap-win 1 (`git::porcelain_lines`): reads `git status --porcelain --untracked-files=normal`. A repo with `status.showUntrackedFiles=no` hid an untracked `Cargo.lock` from `release_blockers` (probe P-b). Test: `refuses_an_untracked_lockfile_under_show_untracked_files_no`.
+- Cheap-win 2 (`lang::SYNC_SIDE_EFFECT_NAMES`, `release::release_blockers`): an untracked `npm-shrinkwrap.json` or `yarn.lock` refuses, since a `package-lock.json` sync can write either. Kept out of `synced_lockfiles` so the lockfile guard is unchanged. Refused unconditionally, whatever the project type. Test: `refuses_an_untracked_npm_side_effect_file`.
+- Cheap-win 3 (refusal advice in `release.rs`, README, plugin SKILL.md): "Commit them, remove them, or set them aside with `git stash push -u -- <path>`". Plain `git stash` skips the untracked lockfile this refusal now mostly names (the advice 1cf9248 had fixed).
+- Cheap-win 4 (`release::version_commit`): `automatic: true`, a fixed "Bump version to <tag>" subject, as `version_commit_to` writes. With two manifest types `determine_commit_message` opened the editor. Test: `release_commit_with_two_manifest_types_uses_a_fixed_subject`.
+- Supersedes the Phase 2 orchestrator note's claim that `determine_commit_message` never prompts on a passing build: it did prompt for repos with more than one manifest type. Cheap-win 4 makes the claim true for the release commit.
+
+### Deviations
+- Cheap-win 4 changes the release commit subject for a repo with no prior tag from "Release <tag>" to "Bump version to <tag>". `version_commit_to` already wrote that subject.
+
+### Tradeoffs
+- Defer 5 (a pre-commit hook that runs `git add -A` after `assert_staged_within`): not folded. It needs a hook that rewrites the index. The PR's CI and review see the commit's file list before anything tags.
+- Defer 6 (tracked `Cargo.toml` symlinked to an untracked file): not folded. Contrived; no repo in the fleet does this.
+- Dropped 7 (dry-run `--no-tag` wording): the panel confirmed the shipped text already draws the distinction.
+
+### Bite checks (run 2026-12-19, `VISUAL=false EDITOR=false`)
+- `--untracked-files=normal` removed: `refuses_an_untracked_lockfile_under_show_untracked_files_no` FAILED.
+- `.chain(lang::SYNC_SIDE_EFFECT_NAMES.iter())` removed: `refuses_an_untracked_npm_side_effect_file` FAILED.
+- `automatic: false` restored: `release_commit_with_two_manifest_types_uses_a_fixed_subject` FAILED ("Editor exited with error").
+- All restored: `cargo test --bin bump` 448 passed, 0 failed.
+
+### Open questions
+None.

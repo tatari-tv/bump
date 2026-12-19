@@ -330,7 +330,7 @@ fn refuses_dirty_tree() {
 }
 
 /// The refusal names the blocking files (tracked changes; an untracked scratch file is not
-/// one) and advises "Commit or stash them": every blocker is a tracked change or an
+/// one) and advises committing, removing, or `git stash push -u -- <path>`: every blocker is a tracked change or an
 /// untracked manifest/lockfile, so the untracked-only-tree advice of bug 5 no longer applies.
 #[test]
 fn dirty_tree_refusal_lists_the_files_and_working_advice() {
@@ -357,7 +357,12 @@ fn dirty_tree_refusal_lists_the_files_and_working_advice() {
         !err.contains("scratch.txt"),
         "an untracked scratch file is not a blocker: {err}"
     );
-    assert!(err.contains("Commit or stash them, then bump release"), "got: {err}");
+    assert!(
+        err.contains(
+            "Commit them, remove them, or set them aside with `git stash push -u -- <path>`, then bump release"
+        ),
+        "got: {err}"
+    );
     drop(origin);
 }
 
@@ -432,6 +437,90 @@ fn refuses_an_untracked_lockfile() {
     assert_eq!(read_cargo_version(dir), "0.1.5", "nothing written");
     assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
     assert!(pusher.calls().is_empty(), "nothing pushed");
+    drop(origin);
+}
+
+/// Audit finding: a repo with `status.showUntrackedFiles=no` hid an untracked lockfile
+/// from the refusal. The release read overrides it with `--untracked-files=normal`.
+#[test]
+fn refuses_an_untracked_lockfile_under_show_untracked_files_no() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    git_ok(dir, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(dir.join("Cargo.lock"), "# not a real lockfile\n").unwrap();
+
+    let prev = set_probe("ungated");
+    let err = release(
+        dir,
+        &standalone_opts(None, "ship it"),
+        &RecordingPusher::new(false),
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect_err("the config must not hide an untracked lockfile")
+    .to_string();
+    restore_probe(prev);
+    assert!(err.contains("?? Cargo.lock"), "lists the lockfile: {err}");
+    drop(origin);
+}
+
+/// Audit finding: npm writes `npm-shrinkwrap.json` / `yarn.lock` during a
+/// `package-lock.json` sync, so an untracked one refuses like a synced lockfile.
+#[test]
+fn refuses_an_untracked_npm_side_effect_file() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    for name in lang::SYNC_SIDE_EFFECT_NAMES {
+        let (origin, work) = setup_released("0.1.5");
+        let dir = work.path();
+        fs::write(dir.join(name), "x\n").unwrap();
+
+        let prev = set_probe("ungated");
+        let err = release(
+            dir,
+            &standalone_opts(None, "ship it"),
+            &RecordingPusher::new(false),
+            &RecordingInstaller::new(),
+            &no_pr(),
+            &NoCi,
+        )
+        .expect_err("an untracked npm side-effect file must refuse")
+        .to_string();
+        restore_probe(prev);
+        assert!(err.contains(&format!("?? {name}")), "lists {name}: {err}");
+        drop(origin);
+    }
+}
+
+/// Audit finding: with two manifest types the staged set is not version-only for the one
+/// policy type, so the release commit used to open the editor. It now writes a fixed
+/// subject, as `version_commit_to` does.
+#[test]
+fn release_commit_with_two_manifest_types_uses_a_fixed_subject() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    fs::write(
+        dir.join("package.json"),
+        "{\n  \"name\": \"x\",\n  \"version\": \"0.1.5\"\n}\n",
+    )
+    .unwrap();
+    git_ok(dir, &["add", "package.json"]);
+    git_ok(dir, &["commit", "-m", "add package.json"]);
+
+    let prev = set_probe("ungated");
+    release(
+        dir,
+        &auto_opts(None, false),
+        &RecordingPusher::new(false),
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect("two manifest types release without an editor");
+    restore_probe(prev);
+    assert_eq!(subject_of(dir, "HEAD"), "Bump version to v0.1.6");
     drop(origin);
 }
 

@@ -279,6 +279,13 @@ const ALL_PROJECT_TYPES: [ProjectType; 4] = [
     ProjectType::Generic,
 ];
 
+/// Root files a lockfile sync may WRITE without bump listing them as synced: with
+/// `package-lock.json` present, `npm install --package-lock-only` writes
+/// `npm-shrinkwrap.json` when it exists and keeps `yarn.lock` in step. They stay out of
+/// `synced_lockfiles` (the lockfile guard must not call them version-only); the release
+/// refusal alone uses them, so an UNTRACKED one cannot be rewritten by a release.
+pub const SYNC_SIDE_EFFECT_NAMES: [&str; 2] = ["npm-shrinkwrap.json", "yarn.lock"];
+
 /// Every root file name bump writes a version into or syncs (`Cargo.toml`, `Cargo.lock`,
 /// `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json`): the union of
 /// `manifest_files` and `synced_lockfiles` across project types, built from those two
