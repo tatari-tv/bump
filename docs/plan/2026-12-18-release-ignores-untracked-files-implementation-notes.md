@@ -102,3 +102,21 @@ None.
 
 ### Open questions
 None.
+
+## PR review (CodeRabbit follow-up on PR #6): symlink with an untracked target
+
+### Design decisions
+- `release::release_blockers` now refuses any version-bearing root file that is a symlink (`symlink <name> -> <target>`), before anything is written. CodeRabbit showed the post-write `git diff` guard misses a symlink whose target is untracked. Supersedes the previous section's "refusal fires after the manifest write" deviation for the symlink case. `assert_staged_exactly`'s unstaged check stays as the second guard for any other write that misses the index. Refusal wording in `release.rs`, `main.rs`, `cli.rs`, README and plugin SKILL.md names the symlink case.
+- Tests: `refuses_a_symlinked_version_file` (tracked and untracked target; nothing written, no commit), `assert_staged_exactly_refuses_an_unstaged_tracked_change` (the second guard on its own). Replaces `refuses_when_a_symlinked_version_file_leaves_its_write_unstaged`.
+
+### Deviations
+None.
+
+### Tradeoffs
+- Refuse vs follow the link: refuse. A symlinked manifest is rare and the release must not commit a file bump did not name.
+
+### Bite check
+- Symlink loop disabled: `refuses_a_symlinked_version_file` FAILED (tracked-target case fell through to the unstaged guard). Restored: `otto ci` exit 0 (canonical TMPDIR).
+
+### Open questions
+None.

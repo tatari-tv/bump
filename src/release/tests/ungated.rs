@@ -524,38 +524,69 @@ fn release_commit_with_two_manifest_types_uses_a_fixed_subject() {
     drop(origin);
 }
 
-/// CodeRabbit on PR #6: a version file that is a symlink stages its unchanged link while
-/// the write lands in the target, so the version change would silently miss the commit.
-/// The release refuses instead of committing a version-less "Bump version" commit.
+/// CodeRabbit on PR #6: a version file that is a symlink takes the write in its target,
+/// which bump never names for staging; an UNTRACKED target never shows in `git diff`
+/// either. The release refuses before anything is written, tracked target or not.
 #[test]
-fn refuses_when_a_symlinked_version_file_leaves_its_write_unstaged() {
+fn refuses_a_symlinked_version_file() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    for track_target in [true, false] {
+        let (origin, work) = setup_released("0.1.5");
+        let dir = work.path();
+        fs::rename(dir.join("Cargo.toml"), dir.join("manifest.toml")).unwrap();
+        std::os::unix::fs::symlink("manifest.toml", dir.join("Cargo.toml")).unwrap();
+        if track_target {
+            git_ok(dir, &["add", "-A"]);
+        } else {
+            git_ok(dir, &["rm", "--cached", "-q", "Cargo.toml"]);
+            git_ok(dir, &["add", "Cargo.toml"]);
+        }
+        git_ok(dir, &["commit", "-m", "symlink the manifest"]);
+        let head = git::head_sha(dir).unwrap();
+        let before = fs::read_to_string(dir.join("manifest.toml")).unwrap();
+
+        let pusher = RecordingPusher::new(false);
+        let prev = set_probe("ungated");
+        let err = release(
+            dir,
+            &auto_opts(None, false),
+            &pusher,
+            &RecordingInstaller::new(),
+            &no_pr(),
+            &NoCi,
+        )
+        .expect_err("a symlinked version file must refuse")
+        .to_string();
+        restore_probe(prev);
+
+        assert!(
+            err.contains("symlink Cargo.toml -> manifest.toml"),
+            "track_target={track_target}: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("manifest.toml")).unwrap(),
+            before,
+            "track_target={track_target}: nothing written"
+        );
+        assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
+        assert!(pusher.calls().is_empty(), "nothing pushed");
+        drop(origin);
+    }
+}
+
+/// The second guard: after staging, a tracked change left unstaged (a write that missed
+/// the index) refuses the commit.
+#[test]
+fn assert_staged_exactly_refuses_an_unstaged_tracked_change() {
     let _guard = crate::ENV_LOCK.lock().unwrap();
     let (origin, work) = setup_released("0.1.5");
     let dir = work.path();
-    fs::rename(dir.join("Cargo.toml"), dir.join("manifest.toml")).unwrap();
-    std::os::unix::fs::symlink("manifest.toml", dir.join("Cargo.toml")).unwrap();
-    git_ok(dir, &["add", "-A"]);
-    git_ok(dir, &["commit", "-m", "symlink the manifest"]);
-    let head = git::head_sha(dir).unwrap();
-
-    let pusher = RecordingPusher::new(false);
-    let prev = set_probe("ungated");
-    let err = release(
-        dir,
-        &auto_opts(None, false),
-        &pusher,
-        &RecordingInstaller::new(),
-        &no_pr(),
-        &NoCi,
-    )
-    .expect_err("a write that missed the index must refuse")
-    .to_string();
-    restore_probe(prev);
-
+    fs::write(dir.join("Cargo.toml"), "# edited, never staged\n").unwrap();
+    let err = assert_staged_exactly(dir, &[])
+        .expect_err("an unstaged tracked change must refuse")
+        .to_string();
     assert!(err.contains("left tracked change(s) unstaged"), "got: {err}");
-    assert!(err.contains("manifest.toml"), "names the target: {err}");
-    assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
-    assert!(pusher.calls().is_empty(), "nothing pushed");
+    assert!(err.contains("Cargo.toml"), "names the path: {err}");
     drop(origin);
 }
 

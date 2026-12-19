@@ -238,7 +238,7 @@ fn get_release_help() -> String {
          literal rescue commands, never auto-rescued\n\
          \x20 gated, on default, clean, tagged: refuse \"bump rides a feature PR\", names \
          `--standalone`\n\
-         \x20 gate unknown, tracked changes or an untracked manifest/lockfile, detached HEAD: refuse \
+         \x20 gate unknown, tracked changes, an untracked manifest/lockfile, or a symlinked version file, detached HEAD: refuse \
          with the one exact fix (other untracked files are fine, never staged)\n\n\
          --standalone \"<words>\": the owner's words, verbatim -- the one legitimate way to ship \
          a release whose diff is empty or version-only (an empty diff, or a tagged/clean \

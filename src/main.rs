@@ -689,7 +689,7 @@ pub(crate) fn process_directory(dir: &Path, cli: &Cli, bump_type: BumpType) -> R
     }
 
     // 7. Check for uncommitted changes to determine workflow. A release commit first
-    //    refuses a tree with tracked changes or an untracked manifest/lockfile; past that
+    //    refuses a tree with tracked changes, an untracked manifest/lockfile, or a symlinked version file; past that
     //    check the tree is tracked-clean, so it always takes the clean-tree workflow and
     //    nothing was dirty before the write (other untracked files never stage).
     let (has_changes, predirty_files) = if cli.release_commit {

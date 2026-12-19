@@ -664,10 +664,22 @@ pub(crate) fn release_blockers(dir: &Path) -> Result<Vec<String>> {
             }
         })
         .collect();
-    let blockers: Vec<String> = git::porcelain_lines(dir)?
+    let mut blockers: Vec<String> = git::porcelain_lines(dir)?
         .into_iter()
         .filter(|line| !line.starts_with("?? ") || blocking_untracked.contains(line))
         .collect();
+    // A version file that is a symlink: the write lands in its target, which bump never
+    // names for staging (and an untracked target never shows in `git diff`), so the
+    // version change could miss the commit. Refused before anything is written.
+    for name in lang::version_bearing_names() {
+        let path = dir.join(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            let target = std::fs::read_link(&path)
+                .map(|t| t.display().to_string())
+                .unwrap_or_default();
+            blockers.push(format!("symlink {name} -> {target}"));
+        }
+    }
     debug!("release_blockers: {} blocking line(s): {:?}", blockers.len(), blockers);
     Ok(blockers)
 }
@@ -679,7 +691,7 @@ pub(crate) fn refuse_release_blockers(dir: &Path) -> Result<()> {
     let blockers = release_blockers(dir)?;
     if !blockers.is_empty() {
         bail!(
-            "the release commit refuses: tracked changes or an untracked manifest/lockfile in the tree.\n{}\n\
+            "the release commit refuses: tracked changes, an untracked manifest/lockfile, or a symlinked version file in the tree.\n{}\n\
              Commit them, remove them, or set them aside with `git stash push -u -- <path>`, then bump release",
             blockers.join("\n")
         );
@@ -1132,7 +1144,7 @@ fn execute<P: Pusher, I: Installer, R: Pr, C: Ci>(
              {STANDALONE_DOOR}"
         ),
         ReleaseState::DirtyTree { files } => bail!(
-            "the working tree is dirty: tracked changes or an untracked manifest/lockfile.\n\
+            "the working tree is dirty: tracked changes, an untracked manifest/lockfile, or a symlinked version file.\n\
              {}\n\
              Commit them, remove them, or set them aside with `git stash push -u -- <path>`, then bump release",
             files.join("\n")
