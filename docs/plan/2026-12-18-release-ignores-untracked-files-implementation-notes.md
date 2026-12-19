@@ -85,3 +85,20 @@ Source: `~/.cache/review-panel/runs/b6c9f867/synthesis.md` (Round 2). 0 must-fix
 
 ### Open questions
 None.
+
+## PR review (CodeRabbit on PR #6): symlinked version file
+
+### Design decisions
+- `release::assert_staged_within` renamed `assert_staged_exactly`: it now also fails closed when `git::unstaged_files` (new, `git diff --name-only`) is non-empty after `stage_tracked`. A version file that is a symlink stages its unchanged link while the write lands in the target; the tree was tracked-clean before the write, so any leftover is a write that missed the index. Supersedes the audit's defer 6 ("contrived"): CodeRabbit showed the path, and the guard also covers the risk row "a future manifest writes a file not in `version_files()`". Test: `refuses_when_a_symlinked_version_file_leaves_its_write_unstaged`.
+
+### Deviations
+- The refusal fires after the manifest write, so the target file stays modified; the message names it and the `git checkout -- <path>` to restore it. Refusing before the write would need symlink detection per adapter.
+
+### Tradeoffs
+- Refuse vs stage the resolved target: refuse. Staging a symlink's target commits a file bump did not name, which is what `assert_staged_exactly` exists to stop.
+
+### Bite check
+- Unstaged check removed: the new test FAILED (the run continued past the commit site and died later with "Failed to parse Cargo.toml"). Restored: `otto ci` exit 0 (canonical TMPDIR).
+
+### Open questions
+None.

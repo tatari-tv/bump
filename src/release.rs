@@ -687,11 +687,14 @@ pub(crate) fn refuse_release_blockers(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Fail closed unless every staged path is one of the version files bump wrote. Run
-/// after `git::stage_tracked`, before each release commit: nothing outside `touched` may
-/// ride into a release.
-pub(crate) fn assert_staged_within(dir: &Path, touched: &[PathBuf]) -> Result<()> {
-    debug!("assert_staged_within: dir={} touched={:?}", dir.display(), touched);
+/// Fail closed unless the index holds exactly what bump wrote. Run after
+/// `git::stage_tracked`, before each release commit:
+/// - every staged path is one of the version files bump wrote (nothing else rides);
+/// - no tracked change is left unstaged. The tree was tracked-clean before the write, so a
+///   leftover is a write that missed the index: a version file that is a symlink stages its
+///   unchanged link while the write lands in the target.
+pub(crate) fn assert_staged_exactly(dir: &Path, touched: &[PathBuf]) -> Result<()> {
+    debug!("assert_staged_exactly: dir={} touched={:?}", dir.display(), touched);
     // `get_staged_files` prints repo-root-relative paths; `touched` holds `dir.join(..)`
     // paths, which may spell the root through a symlink, so canonicalize both sides.
     let root = git::repo_root(dir)?.root;
@@ -712,6 +715,16 @@ pub(crate) fn assert_staged_within(dir: &Path, touched: &[PathBuf]) -> Result<()
         bail!(
             "refusing the release commit: staged path(s) outside the version files bump wrote:\n{}",
             extra.join("\n")
+        );
+    }
+    let unstaged = git::unstaged_files(dir)?;
+    if !unstaged.is_empty() {
+        bail!(
+            "refusing the release commit: the version write left tracked change(s) unstaged \
+             (is a version file a symlink?):\n{}\n\
+             Restore them with `git checkout -- <path>`, then release from a tree whose version \
+             files are regular files",
+            unstaged.join("\n")
         );
     }
     Ok(())
@@ -1575,7 +1588,7 @@ fn version_commit_to(dir: &Path, target: &Version) -> Result<()> {
     let tag = version::format_tag(target);
     let touched = lang::write_all(&manifests, target)?;
     git::stage_tracked(dir, &touched)?;
-    assert_staged_within(dir, &touched)?;
+    assert_staged_exactly(dir, &touched)?;
     git::commit(dir, &format!("Bump version to {tag}"))?;
     println!(
         "Committed version bump to {} (no tag)",

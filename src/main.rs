@@ -797,7 +797,7 @@ pub(crate) fn process_directory(dir: &Path, cli: &Cli, bump_type: BumpType) -> R
         // and fails closed on anything else staged; plain bump commits the operator's work.
         if cli.release_commit {
             git::stage_tracked(dir, &touched)?;
-            release::assert_staged_within(dir, &touched)?;
+            release::assert_staged_exactly(dir, &touched)?;
         } else {
             git::stage_all(dir)?;
         }

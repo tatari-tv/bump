@@ -339,6 +339,29 @@ pub fn has_uncommitted_changes(path: &Path) -> Result<bool> {
     Ok(!status.trim().is_empty())
 }
 
+/// Tracked paths whose working-tree content differs from the index (`git diff
+/// --name-only`): changes that exist but are not staged. Untracked files never appear.
+pub fn unstaged_files(path: &Path) -> Result<Vec<String>> {
+    debug!("unstaged_files: path={}", path.display());
+    let output = Command::new("git")
+        .args(["diff", "--name-only"])
+        .current_dir(path)
+        .output()
+        .context("Failed to run git diff")?;
+
+    if !output.status.success() {
+        bail!("git diff failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    let files: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    debug!("unstaged_files: {} path(s)", files.len());
+    Ok(files)
+}
+
 /// Check if there are any TRACKED uncommitted changes (staged or modified), ignoring
 /// untracked files. For paths that never `git add`: an untracked file can't ride into
 /// a commit that's never made, so it isn't a reason to refuse. Contrast with

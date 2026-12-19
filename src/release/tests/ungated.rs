@@ -524,6 +524,41 @@ fn release_commit_with_two_manifest_types_uses_a_fixed_subject() {
     drop(origin);
 }
 
+/// CodeRabbit on PR #6: a version file that is a symlink stages its unchanged link while
+/// the write lands in the target, so the version change would silently miss the commit.
+/// The release refuses instead of committing a version-less "Bump version" commit.
+#[test]
+fn refuses_when_a_symlinked_version_file_leaves_its_write_unstaged() {
+    let _guard = crate::ENV_LOCK.lock().unwrap();
+    let (origin, work) = setup_released("0.1.5");
+    let dir = work.path();
+    fs::rename(dir.join("Cargo.toml"), dir.join("manifest.toml")).unwrap();
+    std::os::unix::fs::symlink("manifest.toml", dir.join("Cargo.toml")).unwrap();
+    git_ok(dir, &["add", "-A"]);
+    git_ok(dir, &["commit", "-m", "symlink the manifest"]);
+    let head = git::head_sha(dir).unwrap();
+
+    let pusher = RecordingPusher::new(false);
+    let prev = set_probe("ungated");
+    let err = release(
+        dir,
+        &auto_opts(None, false),
+        &pusher,
+        &RecordingInstaller::new(),
+        &no_pr(),
+        &NoCi,
+    )
+    .expect_err("a write that missed the index must refuse")
+    .to_string();
+    restore_probe(prev);
+
+    assert!(err.contains("left tracked change(s) unstaged"), "got: {err}");
+    assert!(err.contains("manifest.toml"), "names the target: {err}");
+    assert_eq!(git::head_sha(dir).unwrap(), head, "no commit");
+    assert!(pusher.calls().is_empty(), "nothing pushed");
+    drop(origin);
+}
+
 // ---- empty install (bug 6): precedence first, emptiness second -----------------------
 
 const EMPTY_INSTALL: &str = "install command is empty; pass --no-install to skip the install";
